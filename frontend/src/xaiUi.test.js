@@ -98,6 +98,7 @@ let ModelSelector
 let JsonTab
 let CelTab
 let isSupportedCelFilename
+let ModelDetails
 let CsvTab
 
 before(async () => {
@@ -114,6 +115,7 @@ before(async () => {
   DnaLoader = (await vite.ssrLoadModule('/src/components/ui/DnaLoader.jsx')).default
   Header = (await vite.ssrLoadModule('/src/components/Header.jsx')).default
   ModelSelector = (await vite.ssrLoadModule('/src/components/ModelSelector.jsx')).default
+  ModelDetails = (await vite.ssrLoadModule('/src/components/ModelDetails.jsx')).default
   JsonTab = (await vite.ssrLoadModule('/src/components/JsonTab.jsx')).default
   const celTabModule = await vite.ssrLoadModule('/src/components/CelTab.jsx')
   CelTab = celTabModule.default
@@ -468,5 +470,95 @@ describe('analysis workflow surfaces', () => {
       assert.equal(isSupportedCelFilename(filename), true, filename)
     }
     assert.equal(isSupportedCelFilename('sample.cel.txt'), false)
+  })
+})
+
+describe('models with other classes and inputs', () => {
+  const stomach = {
+    name: 'gse62254_stad_v1',
+    cancer_type: 'stomach',
+    cancer_label: 'Stomach',
+    predicts: 'stomach_molecular_subtype',
+    predicts_label: 'Stomach cancer molecular subtype',
+    question: 'Which molecular subtype is this stomach cancer?',
+    ready: true,
+    classes: ['0', '1', '2', '3'],
+    label_meanings: { 0: 'MSI', 1: 'MSS/EMT', 2: 'MSS/TP53+', 3: 'MSS/TP53-' },
+    chip: { platform: 'GPL570', name: 'Affymetrix HG-U133 Plus 2.0' },
+    expression_scale: 'log2 RMA expression',
+    accepted_inputs: ['csv', 'tsv'],
+    max_patients: 91,
+    max_upload_bytes: 50 * 1024 * 1024,
+    scores: { method: 'cross-validation', metrics: [{ name: 'Macro AUC', value: 0.919 }] },
+    limitations: ['Weakest at recognising MSS/TP53+.'],
+    status_label: 'Candidate, not independently validated',
+    explanations_available: true,
+  }
+  const result = { prediction: '2', probability: 0.55, class_probabilities: { 0: 0.1, 1: 0.15, 2: 0.55, 3: 0.2 } }
+  const page = (overrides) => renderToStaticMarkup(React.createElement(PredictionExplanationPage, {
+    prediction: result, model: stomach, explanation: null, loading: false, error: '', onRetry: () => {}, onBack: () => {}, ...overrides,
+  }))
+
+  it('shows the subtype and all four probabilities without a two-class alternative', () => {
+    for (const markup of [renderResults({ jsonResult: result, model: stomach }), page()]) {
+      for (const text of ['MSI', 'MSS/EMT', 'MSS/TP53+', 'MSS/TP53-', '10.0%', '15.0%', '55.0%', '20.0%', 'Research use only']) {
+        assert.ok(markup.includes(text), text)
+      }
+      assert.doesNotMatch(markup, /Alternative result|[Rr]elapse|ER-|breast/)
+    }
+    assert.ok(page().includes('MSS/TP53+ predicted'))
+  })
+
+  it('shows four batch counts', () => {
+    const markup = renderResults({ jsonResult: null, model: stomach, csvResult: { filename: 'a.csv', results: [{ ...result, sample_index: 0 }] } })
+    for (const label of Object.values(stomach.label_meanings)) assert.ok(markup.includes(`${label} predicted`), label)
+  })
+
+  it('shows an unknown class as unrecognised everywhere', () => {
+    const unknown = { prediction: '8', probability: 1, class_probabilities: { 8: 1 } }
+    for (const candidate of [stomach, model]) {
+      assert.match(renderResults({ jsonResult: unknown, model: candidate }), /Unrecognised result/)
+      const markup = page({ prediction: unknown, model: candidate })
+      assert.match(markup, /Unrecognised result/)
+      assert.doesNotMatch(markup, /[Rr]elapse|ER-|MSI/)
+    }
+  })
+
+  it('says when explanations are not available and offers no explain action', () => {
+    const without = { ...stomach, explanations_available: false }
+    const batch = { filename: 'a.csv', results: [{ ...result, sample_index: 0 }] }
+    for (const markup of [
+      renderResults({ jsonResult: result, model: without }),
+      renderResults({ jsonResult: null, csvResult: batch, model: without }),
+    ]) {
+      assert.match(markup, /Explanation not available for this model/)
+      assert.doesNotMatch(markup, /aria-label="Understand result for|<\/svg>Understand result/)
+    }
+  })
+
+  it('shows requirements, scores, limitation and status of a candidate model', () => {
+    const markup = renderToStaticMarkup(React.createElement(ModelDetails, { model: stomach }))
+    for (const text of ['GPL570', 'log2 RMA expression', 'CSV, TSV', '91', '0.919', 'Weakest at recognising', 'Candidate, not independently validated']) {
+      assert.ok(markup.includes(text), text)
+    }
+    assert.doesNotMatch(markup, /\.CEL/)
+  })
+
+  it('builds cancer types and questions from the API', () => {
+    const breast = { ...model, cancer_type: 'breast', cancer_label: 'Breast', question: 'ER question?' }
+    const render = (selectedModel) => renderToStaticMarkup(React.createElement(ModelSelector, {
+      models: [breast, stomach], selectedModel, onChange: () => {}, loading: false, disabled: false,
+    }))
+    assert.match(render(''), /Breast/)
+    assert.match(render(''), /Stomach/)
+    assert.doesNotMatch(render(''), /ER question|Which molecular/)
+    assert.match(render(stomach.name), /Which molecular subtype/)
+    assert.doesNotMatch(render(stomach.name), /ER question/)
+  })
+
+  it('uses MicroAI as the product name', () => {
+    const markup = renderToStaticMarkup(React.createElement(Header, { apiStatus: 'ok', model: stomach, workflowStep: 'input' }))
+    assert.match(markup, /MicroAI/)
+    assert.doesNotMatch(markup, /Breast Cancer Insights/)
   })
 })

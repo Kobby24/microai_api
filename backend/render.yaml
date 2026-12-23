@@ -10,8 +10,8 @@
 # to backend changes, as a backend root directory would.
 services:
   # Main API (Python ML models + SHAP). No R here: CEL files are forwarded to the
-  # preprocessor below. Measured need: ~340 MiB resident after the SHAP warm-up, ~410 MiB
-  # in normal use and 650 MiB+ while parsing a large CSV/TSV batch, so it needs the
+  # preprocessor below. Measured need: ~350 MiB resident after the SHAP warm-up, ~430 MiB
+  # in normal use and ~825 MiB while parsing the largest CSV/TSV batch, so it needs the
   # 2 GB instance (Render "Standard", 1 CPU / 2 GB). 512 MB instances were OOM-killed.
   - type: web
     name: microai-backend
@@ -39,7 +39,7 @@ services:
       - key: MICROAI_RSCRIPT_TIMEOUT_SECONDS
         value: "300"
       # MICROAI_XAI_WARMUP is intentionally unset: the default ("startup") prepares the
-      # SHAP explainers before the service accepts traffic (~17 s boot at 1 CPU).
+      # SHAP explainers before the service accepts traffic (~26 s boot at 1 CPU).
 
   # R/Bioconductor affy MAS5 preprocessing for Affymetrix CEL files. Runs one MAS5 job at
   # a time in a single uvicorn process (Dockerfile.cel CMD, no --workers); measured with

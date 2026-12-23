@@ -28,6 +28,7 @@ export default function CelTab({
   model,
 }) {
   const inputRef = useRef(null)
+  const chipName = model?.chip ? `${model.chip.name} (${model.chip.platform})` : 'required'
 
   function acceptFile(nextFile) {
     if (!nextFile) return
@@ -40,21 +41,6 @@ export default function CelTab({
 
   return (
     <form onSubmit={onSubmit} className="space-y-4">
-      <div>
-        <label htmlFor="sample-id" className="mb-2 block text-sm font-medium text-slate-800">
-          Patient ID <span className="font-normal text-slate-500">(optional)</span>
-        </label>
-        <input
-          id="sample-id"
-          type="text"
-          value={sampleId}
-          maxLength={128}
-          onChange={(event) => onSampleIdChange(event.target.value)}
-          placeholder="Enter a patient identifier"
-          className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:ring-2 focus:ring-blue-100"
-        />
-      </div>
-
       <div
         onClick={() => inputRef.current?.click()}
         className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 px-6 py-10 text-center transition hover:border-blue-400 hover:bg-blue-50/50"
@@ -71,7 +57,7 @@ export default function CelTab({
         </div>
         <p className="text-lg font-semibold text-slate-900">Upload Affymetrix CEL file</p>
         <p className="mt-3 max-w-md text-sm leading-6 text-slate-600">
-          Upload a single patient CEL file. The platform will preprocess it with the same GPL96 MAS5 workflow used for model compatibility checks.
+          Upload a single patient CEL file. The platform will preprocess it to log2 MAS5 expression. The file must come from the {chipName} chip.
         </p>
         <p className="mt-2 text-xs font-medium uppercase tracking-[0.12em] text-slate-500">
           Supported files: .CEL and .CEL.gz (any capitalization)
@@ -112,17 +98,32 @@ export default function CelTab({
         </div>
       )}
 
+      <div>
+        <label htmlFor="sample-id" className="mb-2 block text-sm font-medium text-slate-800">
+          Patient ID <span className="font-normal text-slate-500">(optional)</span>
+        </label>
+        <input
+          id="sample-id"
+          type="text"
+          value={sampleId}
+          maxLength={128}
+          onChange={(event) => onSampleIdChange(event.target.value)}
+          placeholder="Enter a patient identifier"
+          className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:ring-2 focus:ring-blue-100"
+        />
+      </div>
+
       <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-700">
         <p className="font-semibold text-slate-800">Before you upload</p>
         <p className="mt-2 text-sm leading-6 text-slate-600">
-          Your Affymetrix CEL file should contain one patient sample and the preprocessing must match the model's verified GPL96 MAS5 pipeline.
+          Your Affymetrix CEL file should contain one patient sample and come from the {chipName} chip. Files from other chips are rejected.
         </p>
         <details className="mt-3">
           <summary className="cursor-pointer list-none font-medium text-slate-800">View file requirements</summary>
           <ul className="mt-3 list-disc space-y-1 pl-5 text-sm leading-6 text-slate-600">
             <li>Single-patient .CEL or .CEL.gz upload only, any capitalization</li>
             <li>Number of measurements: {formatGeneCount(model?.expected_genes) || 'depends on the selected question'}</li>
-            <li>Model compatibility must be enabled for GPL96 MAS5 preprocessing</li>
+            <li>Required chip: {chipName}</li>
             <li>Patient ID is optional but recommended for tracking</li>
           </ul>
         </details>

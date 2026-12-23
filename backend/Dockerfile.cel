@@ -22,7 +22,7 @@ RUN apt-get update \
         ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
-# hgu133acdf = CDF environment for GPL96 / HG-U133A (required by ReadAffy + mas5).
+# CDF environments for GPL96 / HG-U133A and GPL570 / HG-U133 Plus 2.0 (ReadAffy + mas5).
 COPY install_r_packages.R /tmp/install_r_packages.R
 RUN Rscript --vanilla /tmp/install_r_packages.R && rm /tmp/install_r_packages.R
 

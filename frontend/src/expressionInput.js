@@ -41,10 +41,11 @@ export function parseExpressionInput(raw, expectedFeatureIds) {
     valuesById.set(featureId, entry.value)
   }
 
+  const expectedIds = new Set(expectedFeatureIds)
   if (
     valuesById.size !== expectedFeatureIds.length
     || expectedFeatureIds.some((featureId) => !valuesById.has(featureId))
-    || [...valuesById.keys()].some((featureId) => !expectedFeatureIds.includes(featureId))
+    || [...valuesById.keys()].some((featureId) => !expectedIds.has(featureId))
   ) {
     throw new Error('Include every required gene/probe ID once. Do not include other IDs.')
   }

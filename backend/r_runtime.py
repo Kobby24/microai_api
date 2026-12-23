@@ -27,9 +27,9 @@ def positive_limit(name: str, default: int) -> int:
 
 
 AFFY_SCRIPT_PATH = Path(__file__).resolve().parent / "affy_mas5.R"
-# R packages the MAS5 script needs at runtime. hgu133acdf is the CDF environment
-# for GPL96 (HG-U133A) arrays; without it ReadAffy/mas5 cannot map probes to probe sets.
-REQUIRED_R_PACKAGES = ("affy", "hgu133acdf")
+# R packages the MAS5 script needs at runtime. The CDF packages map probes to probe sets:
+# hgu133acdf for GPL96 (HG-U133A), hgu133plus2cdf for GPL570 (HG-U133 Plus 2.0).
+REQUIRED_R_PACKAGES = ("affy", "hgu133acdf", "hgu133plus2cdf")
 RSCRIPT_TIMEOUT_SECONDS = positive_limit("MICROAI_RSCRIPT_TIMEOUT_SECONDS", 300)
 R_RUNTIME_STATUS: Dict[str, object] = {"checked": False, "available": False}
 

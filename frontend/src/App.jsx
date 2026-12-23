@@ -1,8 +1,9 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
 import { Braces, FileSpreadsheet } from 'lucide-react'
-import { API_BASE, cancelCelJob, createCelJob, explainJson, extractApiError, fetchCelJobResult, fetchHealth, fetchModels, isMissingCelJobRoute, predictCel, predictCsv, predictJson } from './api'
+import { API_BASE, cancelCelJob, createCelJob, explainJson, extractApiError, fetchCelJobResult, fetchHealth, fetchModel, fetchModels, isMissingCelJobRoute, predictCel, predictCsv, predictJson } from './api'
 import { followCelJob } from './celJob'
 import Header from './components/Header'
+import ModelDetails from './components/ModelDetails'
 import ModelSelector from './components/ModelSelector'
 import ErrorBanner from './components/ErrorBanner'
 import CelTab from './components/CelTab'
@@ -15,6 +16,7 @@ import { batchSamplePayload, parseBatchExpressionText } from './batchFile'
 import { parseExpressionInput } from './expressionInput'
 import { canStartExplanation, explanationReducer, initialExplanationState } from './explanationState'
 import { isExplanationForPrediction } from './xaiPresentation'
+import { acceptsCel } from './interpret'
 import { initialAnalysisProgress, progressFromUploadEvent, uploadPercent } from './analysisProgress'
 
 export default function App() {
@@ -98,6 +100,24 @@ export default function App() {
       cancelled = true
     }
   }, [])
+
+  // GET /models has no probe lists; the selected model's list is needed for checking
+  // inputs and explanations in the browser.
+  useEffect(() => {
+    if (!selectedModel) return undefined
+    let cancelled = false
+    fetchModel(selectedModel)
+      .then((details) => {
+        if (cancelled) return
+        setModels((current) => current.map((model) => (model.name === selectedModel ? { ...model, ...details } : model)))
+      })
+      .catch((err) => {
+        if (!cancelled) setError(extractApiError(err))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedModel])
 
   function requireModel() {
     if (!selectedModel) {
@@ -325,6 +345,7 @@ export default function App() {
 
   function handleCelFileChange(file, fileError) {
     setCelFile(file)
+    setSampleId('')
     resetBatchSelection()
     resetExplanation()
     setError(fileError || '')
@@ -335,6 +356,7 @@ export default function App() {
 
   function handleCsvFileChange(file, fileError) {
     setCsvFile(file)
+    setSampleId('')
     resetBatchSelection()
     resetExplanation()
     setError(fileError || '')
@@ -492,6 +514,7 @@ export default function App() {
 
   function handleModelChange(name) {
     setSelectedModel(name)
+    setSampleId('')
     setCelFile(null)
     setCsvFile(null)
     resetBatchSelection()
@@ -501,11 +524,17 @@ export default function App() {
     resetExplanation()
     setError('')
     setPendingMode(null)
-    setWorkflowStep(name ? 'input' : 'model')
+    if (name) setWorkflowStep('input')
+    else if (workflowStep !== 'start') setWorkflowStep('model')
   }
 
-  function handleStart() {
-    setWorkflowStep(selectedModel ? 'input' : 'model')
+  function startAnotherAnalysis() {
+    setWorkflowStep('input')
+    setSampleId('')
+    setJsonResult(null)
+    setCsvResult(null)
+    resetBatchSelection()
+    resetExplanation()
   }
 
   function handleOpenPatientData() {
@@ -576,16 +605,10 @@ export default function App() {
   }, [])
 
   const selectedMeta = models.find((model) => model.name === selectedModel) || null
-  const questionPrompt =
-    selectedMeta?.predicts === 'relapse'
-      ? 'Is the breast cancer associated with relapse?'
-      : selectedMeta?.predicts === 'estrogen_receptor_status'
-        ? 'Is the breast cancer ER positive or ER negative?'
-        : 'Choose a question to continue.'
-
+  const currentTab = acceptsCel(selectedMeta) ? activeTab : 'csv'
   const tabs = [
-    { id: 'cel', label: 'One patient', icon: Braces },
-    { id: 'csv', label: 'Multiple patients', icon: FileSpreadsheet },
+    ...(acceptsCel(selectedMeta) ? [{ id: 'cel', label: 'One patient', icon: Braces }] : []),
+    { id: 'csv', label: acceptsCel(selectedMeta) ? 'Multiple patients' : 'One or more patients', icon: FileSpreadsheet },
   ]
 
   return (
@@ -597,10 +620,10 @@ export default function App() {
           <div className="space-y-10">
             <section className="max-w-3xl">
               <h2 className="font-display text-4xl font-semibold leading-tight tracking-tight text-slate-950 sm:text-5xl">
-                Breast Cancer Insights
+                MicroAI
               </h2>
               <p className="mt-5 text-lg leading-8 text-slate-600">
-                Explore important information about a breast cancer patient using their gene expression data.
+                Explore breast, ovarian and stomach cancer questions using gene expression data.
               </p>
               <p className="mt-3 max-w-2xl text-base leading-7 text-slate-600">
                 Choose what you would like to find out, provide patient data, and view the results in a clear and easy-to-understand format.
@@ -635,7 +658,7 @@ export default function App() {
               <h3 className="font-display text-2xl font-semibold text-slate-950">How it works</h3>
               <div className="mt-6 grid gap-5 md:grid-cols-2">
                 {[
-                  ['01 · Choose what you want to find out', 'Select Disease Relapse or ER Status.'],
+                  ['01 · Choose what you want to find out', 'Select a cancer type, then a question.'],
                   ['02 · Provide patient data', 'Upload the gene expression data for one patient or multiple patients.'],
                   ['03 · Review the result', 'See each patient result in plain language and review the confidence score.'],
                   ['04 · See what influenced it', 'Review the gene activity patterns that were most important in reaching the result.'],
@@ -649,7 +672,7 @@ export default function App() {
             </section>
 
             <section className="rounded-2xl border border-slate-200 bg-slate-50 p-6">
-              <h3 className="text-xl font-semibold text-slate-950">For research and clinical support</h3>
+              <h3 className="text-xl font-semibold text-slate-950">Research use only</h3>
               <p className="mt-3 text-sm leading-7 text-slate-600">
                 This tool helps make gene expression information easier to explore and understand.
               </p>
@@ -665,7 +688,7 @@ export default function App() {
             <div>
               <p className="eyebrow">02 / Provide patient data</p>
               <h2 className="mt-2 font-display text-3xl font-semibold tracking-tight text-slate-950">Add patient data</h2>
-              <p className="mt-2 text-sm text-slate-600">Provide the gene expression data for the breast cancer patient you want to examine.</p>
+              <p className="mt-2 text-sm text-slate-600">Provide the gene expression data for the patient you want to examine.</p>
             </div>
             <div className="workflow-track" aria-label="Analysis workflow">
               {['Question', 'Patient data', 'Results'].map((label, index) => {
@@ -691,23 +714,24 @@ export default function App() {
                   <p className="eyebrow">02 / Provide patient data</p>
                   <h3 className="mt-2 text-2xl font-semibold text-slate-950">Add patient data</h3>
                   <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">
-                    Provide the gene expression data for the breast cancer patient you want to examine.
+                    Provide the gene expression data for the patient you want to examine.
                   </p>
                   <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
                     <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">Question we're exploring</p>
                     <p className="mt-2 text-lg font-semibold text-slate-900">{selectedMeta.predicts_label || 'Selected question'}</p>
-                    <p className="mt-2 text-sm leading-6 text-slate-700">{questionPrompt}</p>
+                    <p className="mt-2 text-sm leading-6 text-slate-700">{selectedMeta.question}</p>
                   </div>
+                  <ModelDetails model={selectedMeta} />
                 </div>
                 <div className="flex border-b border-slate-200">
                   {tabs.map(({ id, label, icon: Icon }) => (
-                    <button key={id} type="button" onClick={() => setActiveTab(id)} className={`-mb-px inline-flex items-center gap-2 border-b-2 px-3 py-3 text-sm font-semibold transition ${activeTab === id ? 'border-[#2f7b78] text-[#1f5f5c]' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>
+                    <button key={id} type="button" onClick={() => setActiveTab(id)} className={`-mb-px inline-flex items-center gap-2 border-b-2 px-3 py-3 text-sm font-semibold transition ${currentTab === id ? 'border-[#2f7b78] text-[#1f5f5c]' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>
                       <Icon className="h-4 w-4" />{label}
                     </button>
                   ))}
                 </div>
                 <div className="pt-6">
-                  {activeTab === 'cel'
+                  {currentTab === 'cel'
                     ? <CelTab file={celFile} onFileChange={handleCelFileChange} sampleId={sampleId} onSampleIdChange={handleSampleIdChange} onSubmit={handleCelSubmit} loading={loading} disabled={loading || !selectedMeta?.ready} model={selectedMeta} />
                     : <CsvTab file={csvFile} onFileChange={handleCsvFileChange} isDragging={isDragging} onDragState={setIsDragging} onSubmit={handleCsvSubmit} loading={loading} disabled={loading || !selectedMeta?.ready} model={selectedMeta} />}
                 </div>
@@ -735,7 +759,7 @@ export default function App() {
           <div className="mt-8">
             <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
               <div><p className="eyebrow">05 / Analysis results</p><h2 className="mt-2 font-display text-3xl font-semibold tracking-tight text-slate-950">Model results</h2></div>
-              <button type="button" onClick={() => { setWorkflowStep('input'); setJsonResult(null); setCsvResult(null); resetBatchSelection(); resetExplanation() }} className="text-sm font-semibold text-[#1f5f5c] hover:underline">Start another analysis</button>
+              <button type="button" onClick={startAnotherAnalysis} className="text-sm font-semibold text-[#1f5f5c] hover:underline">Start another analysis</button>
             </div>
             <Results jsonResult={jsonResult} csvResult={csvResult} model={selectedMeta} onExplain={handleExplain} onOpenExplanation={openSingleExplanation} onOpenBatchExplanation={openBatchExplanation} explaining={explanationState.status === 'loading'} explanation={explanationState.result} explanationError={explanationState.error} selectedBatchRow={selectedBatchRow} onExplainBatch={handleBatchExplain} onCloseBatchExplanation={handleCloseBatchExplanation} />
           </div>

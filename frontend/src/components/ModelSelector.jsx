@@ -1,26 +1,7 @@
+import { useState } from 'react'
 import { ArrowRight, CheckCircle2 } from 'lucide-react'
+import { groupByCancer } from '../interpret'
 import DnaLoader from './ui/DnaLoader'
-
-function questionInfo(model) {
-  const label = model?.predicts_label || model?.display_name || model?.name || 'Question'
-  const name = /relapse/i.test(label) ? 'Disease Relapse' : /er|estrogen/i.test(label) ? 'ER Status' : 'Question'
-
-  if (name === 'Disease Relapse') {
-    return {
-      heading: 'Disease Relapse',
-      question: 'Is the breast cancer associated with relapse?',
-      description: 'Find out whether this patient’s breast cancer is associated with disease relapse or no disease relapse.',
-      action: 'Explore Disease Relapse',
-    }
-  }
-
-  return {
-    heading: 'ER Status',
-    question: 'Is the breast cancer ER positive or ER negative?',
-    description: 'Find out whether this patient’s breast cancer is associated with ER-positive or ER-negative status.',
-    action: 'Explore ER Status',
-  }
-}
 
 export default function ModelSelector({
   models,
@@ -29,13 +10,22 @@ export default function ModelSelector({
   loading,
   disabled,
 }) {
-  const cards = (models || []).map((model) => ({ ...model, ...questionInfo(model) }))
+  const [chosenCancer, setChosenCancer] = useState(null)
+  const groups = groupByCancer(models)
   const selected = models.find((model) => model.name === selectedModel)
+  const activeCancer = chosenCancer ?? selected?.cancer_type ?? (groups.length === 1 ? groups[0].id : null)
+  const cards = groups.find((group) => group.id === activeCancer)?.models || []
+
+  function chooseCancer(id) {
+    setChosenCancer(id)
+    // A question from another cancer type must not stay selected.
+    if (selected && selected.cancer_type !== id) onChange('')
+  }
 
   return (
     <section className="surface-panel p-6">
       <div className="mb-5">
-        <p className="eyebrow">01 / Choose a question</p>
+        <p className="eyebrow">01 / Choose a cancer type and question</p>
         <h3 className="mt-2 text-2xl font-semibold text-slate-950">What would you like to find out?</h3>
       </div>
 
@@ -45,6 +35,25 @@ export default function ModelSelector({
           <span>Loading questions...</span>
         </div>
       ) : (
+        <>
+        <fieldset className="mb-6">
+          <legend className="meta-label mb-2">Cancer type</legend>
+          <div className="flex flex-wrap gap-3">
+            {groups.map((group) => (
+              <button
+                key={group.id}
+                type="button"
+                aria-pressed={group.id === activeCancer}
+                disabled={disabled}
+                onClick={() => chooseCancer(group.id)}
+                className={`rounded-lg border px-4 py-2 text-sm font-semibold transition ${group.id === activeCancer ? 'border-[#123b5d] bg-[#f2f7fb] text-[#123b5d]' : 'border-slate-300 bg-white text-slate-700 hover:border-[#2f7b78]'}`}
+              >
+                {group.label}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        {!activeCancer && groups.length > 0 && <p className="text-sm text-slate-600">Choose a cancer type to see its questions.</p>}
         <div className="grid gap-4 md:grid-cols-2">
           {cards.map((card) => {
             const isSelected = selectedModel === card.name
@@ -58,20 +67,22 @@ export default function ModelSelector({
               >
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <p className="text-xl font-semibold text-slate-950">{card.heading}</p>
+                    <p className="text-xl font-semibold text-slate-950">{card.predicts_label || card.display_name || card.name}</p>
                     <p className="mt-3 text-base font-medium text-slate-700">{card.question}</p>
                   </div>
                   {isSelected && <CheckCircle2 className="h-5 w-5 shrink-0 text-[#123b5d]" />}
                 </div>
                 <p className="mt-3 text-sm leading-6 text-slate-600">{card.description}</p>
+                {card.status_label && <p className="mt-3 text-xs font-semibold text-slate-700">{card.status_label}</p>}
                 <span className="mt-5 inline-flex items-center gap-2 text-sm font-semibold text-[#123b5d]">
-                  {card.action}
+                  Select this question
                   <ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
                 </span>
               </button>
             )
           })}
         </div>
+        </>
       )}
 
       {selected && (

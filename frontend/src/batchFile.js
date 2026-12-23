@@ -118,9 +118,10 @@ export function parseBatchExpressionText(text, filename, featureIds) {
     headerFeatureIds = header.slice(1)
   }
 
+  const expectedIds = new Set(featureIds)
   if (
     headerFeatureIds.length === featureIds.length
-    && headerFeatureIds.every((id) => featureIds.includes(id))
+    && headerFeatureIds.every((id) => expectedIds.has(id))
   ) {
     const order = validateIdentifiers(headerFeatureIds, featureIds)
     const values = rows.slice(1).map((values) => sampleIdColumn === null ? values : values.slice(1))

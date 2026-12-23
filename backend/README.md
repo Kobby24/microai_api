@@ -1,6 +1,19 @@
-# MICRO-AI API
+# MicroAI API
 
 FastAPI prediction service for the bundled research models.
+
+## Models
+
+`registry.py` is the single list of models: file, cancer type, question, class labels, chip, probe list, expression scale, accepted inputs, threshold, scores, status and limitations. Labels shown to users come only from there; an unlisted class is shown as "Unrecognised result".
+
+| Model | Question | Chip | Inputs | Status |
+|---|---|---|---|---|
+| `gse7390` | Breast: ER status | GPL96 | CEL, CSV, TSV | existing |
+| `gse2034` | Breast: relapse | GPL96 | CEL, CSV, TSV | existing |
+| `gse9891_ov` | Ovarian: malignant or low malignant potential | GPL570 | CSV, TSV (log2 RMA) | candidate, not independently validated |
+| `gse62254_stad_v1` | Stomach: molecular subtype (4 classes) | GPL570 | CSV, TSV (log2 RMA) | candidate, not independently validated |
+
+The two GPL570 models were trained on RMA values, so CEL files (converted with MAS5 here) are refused for them. CEL files from a chip other than the model's are refused as well. `GET /models` returns every model without probe lists; `GET /models/{model}` adds `feature_ids`. The GPL570 probe lists, annotation and reference patients were built by `tools/build_gpl570_assets.py`, which first checks that the GEO data reproduces each model's stored training statistics.
 
 ## Input integrity
 
@@ -10,7 +23,7 @@ JSON requests use `{"expression":[...],"feature_ids":[...],"sample_id":"<optiona
 
 ## Limits
 
-Defaults are 50 MiB per uploaded file, 1,000 batch samples, 1,000,000 expression cells, and 100,000 JSON features. Set `MICROAI_MAX_UPLOAD_BYTES`, `MICROAI_MAX_BATCH_ROWS`, `MICROAI_MAX_BATCH_CELLS`, and `MICROAI_MAX_JSON_FEATURES` to positive integers to adjust these limits.
+Defaults are 50 MiB per uploaded file, 1,000 batch samples, 5,000,000 expression cells (91 patients for the GPL570 models, 224 for the GPL96 models), and 100,000 JSON features. Set `MICROAI_MAX_UPLOAD_BYTES`, `MICROAI_MAX_BATCH_ROWS`, `MICROAI_MAX_BATCH_CELLS`, and `MICROAI_MAX_JSON_FEATURES` to positive integers to adjust these limits.
 
 ## Local explanations
 
@@ -57,26 +70,26 @@ Response shape (placeholders only; not model output):
 }
 ```
 
-The GPL96 annotation file is used by exact probe ID. Only a single, non-empty symbol is emitted; ambiguous or missing mappings remain probe IDs. `base_value` is the SHAP reference-background baseline for the explained class, not a general population prevalence or clinical baseline.
+The annotation file of the model's chip (GPL96 or GPL570) is used by exact probe ID. Only a single, non-empty symbol is emitted; ambiguous or missing mappings remain probe IDs. `base_value` is the SHAP reference-background baseline for the explained class, not a general population prevalence or clinical baseline.
 
 `GET /models/{model_name}/global-drivers` returns up to eight global features from the model's existing weighted GBM/random-forest feature-importance method when those values are finite and match the selected-feature schema; otherwise it returns HTTP 503. It is a separate model-level metric, not SHAP and not computed from a sample explanation. The bundled model artifacts currently return non-finite values from this method, so no global drivers are available from those artifacts.
 
-Frontend integration requirements: display an Explain action only when model metadata reports `ready: true`; send the same identifier/value input used for prediction, and use the returned `explained_class` rather than inferring it from a probability threshold. Render only returned feature IDs and values, display the preprocessing-scope note and additivity status, and keep the research-only disclaimer. Batch explanations remain unavailable.
+Frontend integration requirements: display an Explain action only when model metadata reports `ready: true`; send the same identifier/value input used for prediction, and use the returned `explained_class` rather than inferring it from a probability threshold. Render only returned feature IDs and values, display the preprocessing-scope note and additivity status, and keep the research-only disclaimer. Do not offer explanations when `explanations_available` is false.
 
-Configure a verified, feature-ID-labelled background CSV using `MICROAI_XAI_GSE7390_BACKGROUND` or `MICROAI_XAI_GSE2034_BACKGROUND`; by default, the bundled `xai/backgrounds/GSE7390_background.csv` and `GSE2034_background.csv` are used. Limits: `MICROAI_XAI_BACKGROUND_SAMPLES` (50), `MICROAI_XAI_MAX_EVALS` (1,000), `MICROAI_XAI_MAX_BACKGROUND_BYTES` (64 MiB), `MICROAI_XAI_MAX_BACKGROUND_ROWS` (1,000), and `MICROAI_XAI_MAX_BACKGROUND_CELLS` (2,500,000). Global SHAP rankings and batch explanations are not exposed. Explanation readiness is blocked unless the artifact has verified full feature IDs and preprocessing metadata and the approved reference data exists.
+Configure a verified, feature-ID-labelled background CSV using `MICROAI_XAI_<MODEL>_BACKGROUND` (for example `MICROAI_XAI_GSE7390_BACKGROUND`); by default, the bundled files in `xai/backgrounds/` are used. Limits: `MICROAI_XAI_BACKGROUND_SAMPLES` (50), `MICROAI_XAI_MAX_EVALS` (1,000), `MICROAI_XAI_MAX_BACKGROUND_BYTES` (64 MiB), `MICROAI_XAI_MAX_BACKGROUND_ROWS` (1,000), and `MICROAI_XAI_MAX_BACKGROUND_CELLS` (3,000,000). Global SHAP rankings and batch explanations are not exposed. Explanation readiness is blocked unless the artifact has verified full feature IDs and preprocessing metadata and the approved reference data exists.
 
-Performance settings: `MICROAI_XAI_WARMUP` (`startup` by default) prepares every model's SHAP explainers before the server accepts traffic, so the first explanation takes ~1 s instead of ~8 s (boot is ~10 s longer); `background` warms in a thread after boot instead (requests arriving meanwhile are slowed by GIL contention), and `0` warms lazily on the first explanation. `MICROAI_XAI_EXPLAINER_CACHE_SIZE` (8) bounds cached model-level explainers (one per model and explained class). Only model-level objects are cached; each patient's explanation is always computed from that request's expression vector.
+Performance settings: `MICROAI_XAI_WARMUP` (`startup` by default) prepares every model's SHAP explainers before the server accepts traffic, so the first explanation takes ~1 s instead of ~8 s (boot is ~10 s longer); `background` warms in a thread after boot instead (requests arriving meanwhile are slowed by GIL contention), and `0` warms lazily on the first explanation. `MICROAI_XAI_EXPLAINER_CACHE_SIZE` (12) bounds cached model-level explainers (one per model and explained class). Only model-level objects are cached; each patient's explanation is always computed from that request's expression vector.
 
 The service does not claim clinical validity. Verify model artifacts, ordered feature identifiers, training/inference preprocessing, and external evaluation before use.
 
 ## Deployment (Docker / Render) and CEL preprocessing
 
-Single-patient `.CEL`/`.CEL.gz` uploads are preprocessed by `affy_mas5.R` (affy `ReadAffy` → `mas5(normalize = TRUE, sc = 600)` → `log2(exprs())`), which needs R plus the Bioconductor `affy` and `hgu133acdf` (GPL96 CDF) packages. The backend deploys as two Docker web services defined in `backend/render.yaml`:
+Single-patient `.CEL`/`.CEL.gz` uploads are preprocessed by `affy_mas5.R` (affy `ReadAffy` → `mas5(normalize = TRUE, sc = 600)` → `log2(exprs())`), which needs R plus the Bioconductor `affy`, `hgu133acdf` (GPL96 CDF) and `hgu133plus2cdf` (GPL570 CDF) packages. The backend deploys as two Docker web services defined in `backend/render.yaml`:
 
 | Service | Dockerfile | Instance | Notes |
 |---|---|---|---|
-| `microai-backend` (API) | `backend/Dockerfile` (no R) | `1c-2g` (Render Standard: 1 CPU / 2 GB) | Measured: ~340 MiB after the SHAP warm-up, 650 MiB+ while parsing a large CSV/TSV batch; 512 MB instances were OOM-killed. CSV/TSV batches are parsed one at a time. |
-| `microai-cel-preprocessor` | `backend/Dockerfile.cel` (R, affy, `install_r_packages.R`; any failure aborts the build) | `0.5c-512mb` (Render Starter: 0.5 CPU / 512 MB) | One uvicorn process, one MAS5 job at a time. Do not add `--workers`. |
+| `microai-backend` (API) | `backend/Dockerfile` (no R) | `1c-2g` (Render Standard: 1 CPU / 2 GB) | Measured with four models: ~26 s startup, ~350 MiB after the SHAP warm-up, ~825 MiB peak with a 91-patient GPL570 file; 512 MB instances were OOM-killed. CSV/TSV batches are parsed one at a time. |
+| `microai-cel-preprocessor` | `backend/Dockerfile.cel` (R, affy, `install_r_packages.R`; any failure aborts the build) | `0.5c-512mb` (Render Starter: 0.5 CPU / 512 MB) | One uvicorn process, one MAS5 job at a time. Do not add `--workers`. GPL96 files fit; GPL570 files run out of memory at 512 MB (R alone needs ~585 MB) and need a larger plan before any GPL570 model may accept CEL files. |
 
 The Blueprint file is not at the repository root: set **Blueprint Path** to `backend/render.yaml` when creating or syncing the Blueprint. It omits `rootDir` and gives repository-root paths (`./backend/Dockerfile`, context `./backend`), plus `buildFilter` paths so only backend changes trigger deploys. If the services already exist in the dashboard, check the Blueprint sync preview before applying: Render overwrites dashboard settings (instance type, root directory, Dockerfile path) with the Blueprint's values.
 

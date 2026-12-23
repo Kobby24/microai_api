@@ -7,6 +7,8 @@ from threading import RLock
 import numpy as np
 import pandas as pd
 
+from registry import REGISTRY
+
 _SHAP_RANDOM_LOCK = RLock()
 
 
@@ -36,12 +38,12 @@ class XAIService:
         self.max_evals = _positive_setting("MICROAI_XAI_MAX_EVALS", 1000)
         self.max_background_bytes = _positive_setting("MICROAI_XAI_MAX_BACKGROUND_BYTES", 64 * 1024 * 1024)
         self.max_background_rows = _positive_setting("MICROAI_XAI_MAX_BACKGROUND_ROWS", 1000)
-        self.max_background_cells = _positive_setting("MICROAI_XAI_MAX_BACKGROUND_CELLS", 2_500_000)
+        self.max_background_cells = _positive_setting("MICROAI_XAI_MAX_BACKGROUND_CELLS", 3_000_000)
         self.additivity_tolerance = 0.01
         # Explainers are keyed by (model, background file, selected features, target class).
-        # Two models x two classes need four entries; a smaller cache evicts and rebuilds
+        # The four models have ten classes in total; a smaller cache evicts and rebuilds
         # (~1 s each) when users alternate between models or explained classes.
-        self.explainer_cache_size = _positive_setting("MICROAI_XAI_EXPLAINER_CACHE_SIZE", 8)
+        self.explainer_cache_size = _positive_setting("MICROAI_XAI_EXPLAINER_CACHE_SIZE", 12)
         self._cache = {}
         self._cache_lock = RLock()
         # Model-space background (masker data) is identical for every target class of a
@@ -51,13 +53,20 @@ class XAIService:
         # warm-up) build each explainer once instead of racing to build duplicates.
         self._build_lock = RLock()
 
-    def _background_path(self, model_name):
+    def _configured_background(self, model_name):
         configured = self.background_paths.get(model_name)
         if configured is None:
-            env_name = f"MICROAI_XAI_{model_name.upper()}_BACKGROUND"
-            configured = os.getenv(env_name)
-        if configured is None and model_name in {"gse7390", "gse2034"}:
-            configured = Path(__file__).resolve().parent / "xai" / "backgrounds" / f"{model_name.upper()}_background.csv"
+            configured = os.getenv(f"MICROAI_XAI_{model_name.upper()}_BACKGROUND")
+        if configured is None and model_name in REGISTRY:
+            configured = REGISTRY[model_name].background_path
+        return configured
+
+    def has_background(self, model_name) -> bool:
+        """Whether approved reference patients are configured for this model."""
+        return bool(self._configured_background(model_name))
+
+    def _background_path(self, model_name):
+        configured = self._configured_background(model_name)
         if not configured:
             raise XAIServiceError(503, "No approved SHAP background dataset is configured for this model.")
         path = Path(configured)
