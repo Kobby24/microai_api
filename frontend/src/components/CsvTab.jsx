@@ -110,16 +110,17 @@ export default function CsvTab({
       <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-700">
         <p className="font-semibold text-slate-800">Before you upload</p>
         <p className="mt-2 text-sm leading-6 text-slate-600">
-          Your file should contain the gene expression measurements for this patient.
+          One file can hold one patient or many. Include every required probe exactly once and no others.
         </p>
         <details className="mt-3">
           <summary className="cursor-pointer list-none font-medium text-slate-800">View file requirements</summary>
           <ul className="mt-3 list-disc space-y-1 pl-5 text-sm leading-6 text-slate-600">
-            <li>Required gene IDs</li>
+            <li>Probe IDs from {model?.chip ? `${model.chip.name} (${model.chip.platform})` : 'the required chip'}, as the header row or the first column</li>
+            {model?.expression_scale && <li>Data scale: {model.expression_scale}</li>}
+            {model?.max_patients && <li>Maximum patients per file: {formatGeneCount(model.max_patients)}</li>}
             <li>Number of measurements: {formatGeneCount(model?.expected_genes) || 'depends on the selected question'}</li>
-            <li>Accepted file structure for CSV or TSV uploads</li>
-            <li>Patient ID requirements</li>
-            <li>Missing or invalid values</li>
+            <li>One row per patient with an optional patient ID column first, or one row per probe</li>
+            <li>No missing or non-numeric values</li>
           </ul>
         </details>
       </div>

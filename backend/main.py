@@ -36,6 +36,8 @@ from tabular import (
     read_expression_table,
     table_kind,
 )
+from cel_chip import cel_array_type
+from registry import CHIPS_BY_CDF, GPL96, GPL570, REGISTRY, UNRECOGNISED_LABEL
 from xai_service import XAIService, XAIServiceError
 from cel_jobs import CEL_JOBS, CelJobCapacityError
 from r_runtime import (  # noqa: F401 - re-exported for callers/tests
@@ -51,7 +53,7 @@ from r_runtime import (  # noqa: F401 - re-exported for callers/tests
     run_affy_preprocessing_streaming,
 )
 
-app = FastAPI(title="MICRO-AI Prediction API")
+app = FastAPI(title="MicroAI Prediction API")
 logger = logging.getLogger(__name__)
 
 
@@ -111,7 +113,7 @@ def _load_gene_symbols(annotation_path: Path) -> Dict[str, str]:
     return symbols
 
 
-def _load_gene_metadata(annotation_path: Path) -> Dict[str, Dict[str, object]]:
+def _load_gene_metadata(annotation_path: Path, platform: str = "GPL96") -> Dict[str, Dict[str, object]]:
     metadata: Dict[str, Dict[str, object]] = {}
     ambiguous_ids = set()
     conflicting_ids = set()
@@ -120,7 +122,7 @@ def _load_gene_metadata(annotation_path: Path) -> Dict[str, Dict[str, object]]:
             reader = csv.DictReader(stream)
             required = {"ID", "Gene Symbol", "Gene Title"}
             if not required.issubset(reader.fieldnames or []):
-                logger.warning("GPL96 annotation file has no ID/Gene Symbol/Gene Title columns.")
+                logger.warning("%s annotation file has no ID/Gene Symbol/Gene Title columns.", platform)
                 return {}
             for row in reader:
                 feature_id = _annotation_text(row.get("ID"))
@@ -153,19 +155,39 @@ def _load_gene_metadata(annotation_path: Path) -> Dict[str, Dict[str, object]]:
                 metadata[feature_id] = {
                     "gene_symbol": symbol,
                     "gene_name": title,
-                    "gene_name_source": "GPL96 Affymetrix platform annotation" if title else None,
+                    "gene_name_source": f"{platform} Affymetrix platform annotation" if title else None,
                     "gene_name_verified": bool(title),
                 }
     except OSError:
-        logger.warning("GPL96 annotation file is unavailable; gene names will remain unavailable.")
+        logger.warning("%s annotation file is unavailable; gene names will remain unavailable.", platform)
         return {}
     for feature_id in conflicting_ids:
         metadata.pop(feature_id, None)
     return metadata
 
 
-GENE_SYMBOLS = _load_gene_symbols(Path(__file__).resolve().parent / "GPL96_annotation.csv")
-GENE_METADATA = _load_gene_metadata(Path(__file__).resolve().parent / "GPL96_annotation.csv")
+GENE_SYMBOLS = _load_gene_symbols(GPL96.annotation_path)
+GENE_METADATA = _load_gene_metadata(GPL96.annotation_path)
+GPL570_GENE_METADATA = _load_gene_metadata(GPL570.annotation_path, "GPL570")
+
+
+def _gene_annotation(feature_id: str, platform: str = "GPL96") -> dict:
+    """Gene symbol and title for one probe, from the annotation of the model's own chip."""
+    table = GPL570_GENE_METADATA if platform == "GPL570" else GENE_METADATA
+    if feature_id in table:
+        metadata = table[feature_id]
+        return {
+            "gene_symbol": metadata.get("gene_symbol"),
+            "gene_name": metadata.get("gene_name"),
+            "gene_name_source": metadata.get("gene_name_source"),
+            "gene_name_verified": bool(metadata.get("gene_name_verified")),
+        }
+    return {
+        "gene_symbol": GENE_SYMBOLS.get(feature_id) if platform == "GPL96" else None,
+        "gene_name": None,
+        "gene_name_source": None,
+        "gene_name_verified": False,
+    }
 
 
 def _positive_limit(name: str, default: int) -> int:
@@ -181,7 +203,9 @@ def _positive_limit(name: str, default: int) -> int:
 
 MAX_UPLOAD_BYTES = _positive_limit("MICROAI_MAX_UPLOAD_BYTES", 50 * 1024 * 1024)
 MAX_BATCH_ROWS = _positive_limit("MICROAI_MAX_BATCH_ROWS", 1000)
-MAX_BATCH_CELLS = _positive_limit("MICROAI_MAX_BATCH_CELLS", 1_000_000)
+# 5,000,000 values = 91 patients on GPL570 or 224 on GPL96. Measured: parsing 90 GPL570
+# patients (40 MB file) adds ~530 MB at peak, within the 2 GB API instance.
+MAX_BATCH_CELLS = _positive_limit("MICROAI_MAX_BATCH_CELLS", 5_000_000)
 MAX_JSON_FEATURES = _positive_limit("MICROAI_MAX_JSON_FEATURES", 100_000)
 EXPLANATION_DRIVER_LIMIT = 8
 
@@ -193,7 +217,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# /models (~620 KB of probe IDs), /predict_cel (~710 KB expression vector) and /explain
+# /models/{model} (up to ~800 KB of probe IDs), /predict_cel (~710 KB expression vector) and /explain
 # (~140 KB) are highly compressible JSON: gzip cuts them by 66-86%. Level 6 gives the same
 # size as the default level 9 at about half the CPU time.
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
@@ -205,53 +229,8 @@ setattr(__main__, "KNNImputer", KNNImputer)
 setattr(__main__, "AttentionFeatureSelector", AttentionFeatureSelector)
 setattr(__main__, "AdaptiveEnsembleClassifier", AdaptiveEnsembleClassifier)
 
-MODELS = {
-    "gse7390": joblib.load("./models/GSE7390_model.joblib"),
-    "gse2034": joblib.load("./models/GSE2034_model.joblib") 
-}
+MODELS = {name: joblib.load(spec.model_path) for name, spec in REGISTRY.items()}
 XAI_SERVICE = XAIService()
-
-VERIFIED_TRAINING_IMPUTATION_APPLIED = {
-    "gse7390": False,
-    "gse2034": False,
-}
-
-MODEL_CATALOG = {
-    "gse7390": {
-        "display_name": "GSE7390",
-        "predicts": "estrogen_receptor_status",
-        "predicts_label": "Estrogen receptor (ER) status",
-        "description": (
-            "Classifies breast-cancer microarray samples by estrogen receptor status. "
-            "Use this model when the clinical question is ER-positive versus ER-negative."
-        ),
-        "label_meanings": {
-            "0": "ER-negative",
-            "1": "ER-positive",
-            "negative": "ER-negative",
-            "positive": "ER-positive",
-            "ER-": "ER-negative",
-            "ER+": "ER-positive",
-        },
-    },
-    "gse2034": {
-        "display_name": "GSE2034",
-        "predicts": "relapse",
-        "predicts_label": "Disease relapse",
-        "description": (
-            "Predicts whether a patient is likely to relapse from gene expression. "
-            "A predicted class of 1 means relapse is True; 0 means relapse is False."
-        ),
-        "label_meanings": {
-            "0": "No relapse (False)",
-            "1": "Relapse (True)",
-            "False": "No relapse (False)",
-            "True": "Relapse (True)",
-            "No_Relapse": "No relapse (False)",
-            "Relapse": "Relapse (True)",
-        },
-    },
-}
 
 
 CEL_SERVICE_URL = (os.getenv("MICROAI_CEL_SERVICE_URL") or "").strip().rstrip("/")
@@ -436,12 +415,11 @@ def _feature_ids(model) -> Optional[List[str]]:
 
 
 def _attach_verified_model_metadata() -> None:
-    schema_root = Path(__file__).resolve().parent / "xai" / "schemas"
     for name, model in MODELS.items():
         expected = _expected_genes(model)
-        if expected is None:
+        if expected is None or name not in REGISTRY:
             continue
-        schema_path = schema_root / f"{name.upper()}_probe_ids.csv"
+        schema_path = REGISTRY[name].probe_path
         if not schema_path.is_file():
             continue
         try:
@@ -464,7 +442,7 @@ def _attach_verified_model_metadata() -> None:
         model.gene_names = feature_ids
         training_info = getattr(model, "training_info", None)
         if isinstance(training_info, dict) and "training_imputation_applied" not in training_info:
-            attested_value = VERIFIED_TRAINING_IMPUTATION_APPLIED.get(name)
+            attested_value = REGISTRY[name].training_imputation_applied
             if attested_value is not None:
                 training_info["training_imputation_applied"] = attested_value
 
@@ -532,9 +510,12 @@ def _model_readiness_issue(name: str, model) -> Optional[str]:
         _normalize_class_label(v) for v in encoder_classes
     ]:
         return "This model has inconsistent class-label metadata."
-    label_meanings = MODEL_CATALOG.get(name, {}).get("label_meanings", {})
-    if any(class_key not in label_meanings for class_key in map(_normalize_class_label, classes)):
+    spec = REGISTRY.get(name)
+    if spec is None or list(map(_normalize_class_label, classes)) != list(spec.class_labels):
         return "This model's class labels are not mapped to the catalogued target."
+    if spec.threshold is not None and (len(classes) != 2 or spec.threshold["value"] != 0.5):
+        # Predictions take the most probable class, which equals a 0.5 threshold for two classes.
+        return "This model's decision threshold is not supported."
 
     ensemble = getattr(model, "ensemble", None)
     try:
@@ -645,63 +626,118 @@ def _model_classes(model) -> List[str]:
 
 
 def _label_meanings(name: str, classes: List[str]) -> Dict[str, str]:
-    catalog = MODEL_CATALOG.get(name, {})
-    meanings = catalog.get("label_meanings", {})
-    predicts = catalog.get("predicts", "")
-    keys = classes or [k for k in ("0", "1") if k in meanings]
-    resolved: Dict[str, str] = {}
-    for cls in keys:
-        if cls in meanings:
-            resolved[cls] = meanings[cls]
-        elif predicts == "relapse" and cls in {"1", "True"}:
-            resolved[cls] = "Relapse (True)"
-        elif predicts == "relapse" and cls in {"0", "False"}:
-            resolved[cls] = "No relapse (False)"
-        elif predicts == "estrogen_receptor_status" and cls in {"1", "positive"}:
-            resolved[cls] = "ER-positive"
-        elif predicts == "estrogen_receptor_status" and cls in {"0", "negative"}:
-            resolved[cls] = "ER-negative"
-        else:
-            resolved[cls] = cls
-    return resolved
+    spec = REGISTRY.get(name)
+    labels = spec.class_labels if spec is not None else {}
+    return {cls: labels.get(cls, UNRECOGNISED_LABEL) for cls in classes}
 
 
-def _model_info(name: str) -> dict:
+def _max_patients(model) -> Optional[int]:
+    expected = _expected_genes(model)
+    return min(MAX_BATCH_ROWS, MAX_BATCH_CELLS // expected) if expected else None
+
+
+EXPLANATION_UNAVAILABLE = "Explanation not available for this model"
+
+
+def _model_summary(name: str) -> dict:
     model = MODELS[name]
-    catalog = MODEL_CATALOG.get(name, {})
+    spec = REGISTRY[name]
     classes = _model_classes(model)
     readiness_issue = _model_readiness_issue(name, model)
     return {
         "name": name,
-        "display_name": catalog.get("display_name", name.upper()),
-        "predicts": catalog.get("predicts", "unknown"),
-        "predicts_label": catalog.get("predicts_label", catalog.get("predicts", "Unknown target")),
-        "description": catalog.get("description", ""),
+        "display_name": spec.display_name,
+        "cancer_type": spec.cancer_type,
+        "cancer_label": spec.cancer_label,
+        "predicts": spec.predicts,
+        "predicts_label": spec.predicts_label,
+        "question": spec.question,
+        "description": spec.description,
         "expected_genes": _expected_genes(model),
-        "feature_ids": _feature_ids(model),
         "ready": readiness_issue is None,
         "readiness_reason": readiness_issue,
         "classes": classes,
         "label_meanings": _label_meanings(name, classes),
+        "class_summaries": spec.class_summaries,
+        "confidence_note": spec.confidence_note,
+        "chip": {"platform": spec.chip.platform, "name": spec.chip.name},
+        "expression_scale": spec.expression_scale,
+        "accepted_inputs": list(spec.accepted_inputs),
+        "cel_unavailable_reason": spec.cel_unavailable_reason,
+        "max_patients": _max_patients(model),
+        "max_upload_bytes": MAX_UPLOAD_BYTES,
+        "threshold": spec.threshold,
+        "training": spec.training,
+        "scores": spec.scores,
+        "status": spec.status,
+        "status_label": spec.status_label,
+        "limitations": spec.limitations,
+        "explanations_available": XAI_SERVICE.has_background(name),
     }
 
 
-class ModelInfo(BaseModel):
+def _model_info(name: str) -> dict:
+    return {**_model_summary(name), "feature_ids": _feature_ids(MODELS[name])}
+
+
+class ChipInfo(BaseModel):
+    platform: str
+    name: str
+
+
+class ScoreMetric(BaseModel):
+    name: str
+    value: float
+
+
+class ModelScores(BaseModel):
+    method: str
+    metrics: List[ScoreMetric]
+
+
+class DecisionThreshold(BaseModel):
+    class_key: str = Field(alias="class")
+    value: float
+
+
+class ModelSummary(BaseModel):
     name: str
     display_name: str
+    cancer_type: str
+    cancer_label: str
     predicts: str
     predicts_label: str
+    question: str
     description: str
     expected_genes: Optional[int] = None
-    feature_ids: Optional[List[str]] = None
     ready: bool = False
     readiness_reason: Optional[str] = None
     classes: List[str] = Field(default_factory=list)
     label_meanings: Dict[str, str] = Field(default_factory=dict)
+    class_summaries: Dict[str, str] = Field(default_factory=dict)
+    confidence_note: Optional[str] = None
+    chip: ChipInfo
+    expression_scale: str
+    accepted_inputs: List[str]
+    cel_unavailable_reason: Optional[str] = None
+    max_patients: Optional[int] = None
+    max_upload_bytes: int
+    threshold: Optional[DecisionThreshold] = None
+    training: Optional[str] = None
+    scores: Optional[ModelScores] = None
+    status: str
+    status_label: Optional[str] = None
+    limitations: List[str] = Field(default_factory=list)
+    explanations_available: bool = False
+
+
+class ModelInfo(ModelSummary):
+    # The full probe list is only sent for one model at a time (GET /models/{model}).
+    feature_ids: Optional[List[str]] = None
 
 
 class ModelsResponse(BaseModel):
-    models: List[ModelInfo]
+    models: List[ModelSummary]
 
 
 @app.exception_handler(RequestValidationError)
@@ -719,7 +755,7 @@ def _warm_up_explainers() -> None:
     """Prepare SHAP explainers for every ready model."""
     explanation_run = False
     for name, model in list(MODELS.items()):
-        if _model_readiness_issue(name, model) is not None:
+        if _model_readiness_issue(name, model) is not None or not XAI_SERVICE.has_background(name):
             continue
         started = time.perf_counter()
         try:
@@ -788,7 +824,7 @@ def health():
 
 @app.get("/models", response_model=ModelsResponse)
 def list_models():
-    return {"models": [_model_info(name) for name in MODELS]}
+    return {"models": [_model_summary(name) for name in MODELS]}
 
 
 @app.get("/models/{model_name}", response_model=ModelInfo)
@@ -938,7 +974,7 @@ def _expression_level(value: float) -> str:
     return "much higher than typical"
 
 
-def _enrich_explanation_features(features, explained_class_label: str):
+def _enrich_explanation_features(features, explained_class_label: str, platform: str = "GPL96"):
     ordered = sorted(features, key=lambda feature: abs(float(feature["shap_value"])), reverse=True)
     top_features = ordered[:EXPLANATION_DRIVER_LIMIT]
     top_magnitude = sum(abs(float(feature["shap_value"])) for feature in top_features)
@@ -954,17 +990,6 @@ def _enrich_explanation_features(features, explained_class_label: str):
             else "no_directional_contribution"
         )
         feature_id = feature["feature_id"]
-        metadata = GENE_METADATA.get(feature_id, {})
-        if feature_id in GENE_METADATA:
-            gene_symbol = metadata.get("gene_symbol")
-            gene_name = metadata.get("gene_name")
-            gene_name_source = metadata.get("gene_name_source")
-            gene_name_verified = bool(metadata.get("gene_name_verified"))
-        else:
-            gene_symbol = GENE_SYMBOLS.get(feature_id)
-            gene_name = None
-            gene_name_source = None
-            gene_name_verified = False
         observed_activity = _expression_level(float(feature["model_input_value"]))
         relative_influence = (
             abs(shap_value) / top_magnitude * 100
@@ -973,10 +998,7 @@ def _enrich_explanation_features(features, explained_class_label: str):
         )
         item = {
             **feature,
-            "gene_symbol": gene_symbol,
-            "gene_name": gene_name,
-            "gene_name_source": gene_name_source,
-            "gene_name_verified": gene_name_verified,
+            **_gene_annotation(feature_id, platform),
             "expression_level": observed_activity,
             "observed_activity": observed_activity,
             "direction": direction,
@@ -1063,24 +1085,10 @@ def global_drivers(model_name: str):
     drivers = []
     for feature_index, score in zip(selected, importance):
         feature_id = feature_ids[int(feature_index)]
-        metadata = GENE_METADATA.get(feature_id, {})
-        if feature_id in GENE_METADATA:
-            gene_symbol = metadata.get("gene_symbol")
-            gene_name = metadata.get("gene_name")
-            gene_name_source = metadata.get("gene_name_source")
-            gene_name_verified = bool(metadata.get("gene_name_verified"))
-        else:
-            gene_symbol = GENE_SYMBOLS.get(feature_id)
-            gene_name = None
-            gene_name_source = None
-            gene_name_verified = False
         drivers.append(
             {
                 "feature_id": feature_id,
-                "gene_symbol": gene_symbol,
-                "gene_name": gene_name,
-                "gene_name_source": gene_name_source,
-                "gene_name_verified": gene_name_verified,
+                **_gene_annotation(feature_id, REGISTRY[model_name].chip.platform),
                 "importance": float(score),
             }
         )
@@ -1151,6 +1159,29 @@ def _validate_gzip_cel(buffer: bytes) -> None:
         raise HTTPException(status_code=400, detail="The uploaded file is not a valid gzip-compressed Affymetrix CEL file.") from exc
 
 
+def _require_matching_chip(model_name: str, buffer: bytes, is_compressed: bool) -> None:
+    """Reject a CEL file made on a different array than the model's.
+
+    Needed in addition to the probe check: GPL570 contains every GPL96 probe ID, so a
+    wrong-chip file could otherwise be scored without any error.
+    """
+    required = REGISTRY[model_name].chip
+    array_type = cel_array_type(buffer, is_compressed)
+    if array_type is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"The array type of this CEL file could not be read. This model needs {required.name} ({required.platform}).",
+        )
+    if CHIPS_BY_CDF.get(array_type.lower()) != required:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"This CEL file was made on the {array_type} array, "
+                f"but this model needs {required.name} ({required.platform})."
+            ),
+        )
+
+
 def _process_cel_upload(model_name, model, expected_ids, buffer: bytes, is_compressed: bool, on_stage=None, cancel=None):
     """Validate, preprocess (MAS5 in R), align and score one CEL upload.
 
@@ -1168,6 +1199,7 @@ def _process_cel_upload(model_name, model, expected_ids, buffer: bytes, is_compr
     stage("validating_file")
     if is_compressed:
         _validate_gzip_cel(buffer)
+    _require_matching_chip(model_name, buffer, is_compressed)
     check_cancelled()
 
     # The original upload is handed to R as-is: affy's ReadAffy reads gzip natively and
@@ -1226,6 +1258,8 @@ def _validate_cel_request(model_name: str, file: UploadFile):
     if model_name not in MODELS:
         print(f"predict_cel: model not found: {model_name}")
         raise HTTPException(status_code=404, detail="Model not found")
+    if not REGISTRY[model_name].accepts_cel:
+        raise HTTPException(status_code=400, detail=REGISTRY[model_name].cel_unavailable_reason)
 
     name = (file.filename or "").strip().lower()
     if not name.endswith(".cel.gz") and not name.endswith(".cel"):
@@ -1409,6 +1443,8 @@ def explain_json(model_name: str, request: ExplanationRequest):
 
     model = MODELS[model_name]
     _require_model_ready(model_name, model)
+    if not XAI_SERVICE.has_background(model_name):
+        raise HTTPException(status_code=503, detail=EXPLANATION_UNAVAILABLE)
     X = _ordered_expression(model, request.expression, request.feature_ids)
     try:
         predictions, probabilities, class_keys = _checked_predictions(model, X)
@@ -1438,15 +1474,16 @@ def explain_json(model_name: str, request: ExplanationRequest):
 
     enriched_features, drivers, summary = _enrich_explanation_features(
         result["features"],
-        _label_meanings(model_name, [explained_class]).get(explained_class, explained_class),
+        _label_meanings(model_name, [explained_class])[explained_class],
+        REGISTRY[model_name].chip.platform,
     )
     return ExplanationResponse(
         model_name=model_name,
         sample_id=request.sample_id,
         prediction=predicted_class,
-        prediction_label=_label_meanings(model_name, [predicted_class]).get(predicted_class, predicted_class),
+        prediction_label=_label_meanings(model_name, [predicted_class])[predicted_class],
         explained_class=explained_class,
-        explained_class_label=_label_meanings(model_name, [explained_class]).get(explained_class, explained_class),
+        explained_class_label=_label_meanings(model_name, [explained_class])[explained_class],
         class_probabilities={key: float(value) for key, value in zip(class_keys, probabilities[0])},
         **{**result, "features": enriched_features, "drivers": drivers, "summary": summary},
     )
@@ -1514,8 +1551,18 @@ def _score_expression_table_one_at_a_time(model_name, model, kind, contents, fil
         return _score_expression_table(model_name, model, kind, contents, filename)
 
 
+def _batch_limit_message(model) -> str:
+    return f"The batch is too large. The maximum for this model is {_max_patients(model)} patients per file."
+
+
 def _score_expression_table(model_name, model, kind, contents, filename):
     try:
+        # Cheap upper bound before parsing, which is what costs the memory. The extra
+        # rows/columns allow for the header and the ID column.
+        expected_count = _expected_genes(model) or 0
+        separators = contents.count(b"\t" if kind == "TSV" else b",") + contents.count(b"\n")
+        if separators > MAX_BATCH_CELLS + 2 * expected_count + 2 * MAX_BATCH_ROWS:
+            raise HTTPException(status_code=413, detail=_batch_limit_message(model))
         df = read_expression_table(contents, filename)
         expected_feature_ids = _feature_ids(model)
         if expected_feature_ids is None:
@@ -1530,7 +1577,7 @@ def _score_expression_table(model_name, model, kind, contents, filename):
             expected_feature_ids=expected_feature_ids,
         )
         if X.shape[0] > MAX_BATCH_ROWS or X.size > MAX_BATCH_CELLS:
-            raise HTTPException(status_code=413, detail="The batch exceeds the configured processing limit.")
+            raise HTTPException(status_code=413, detail=_batch_limit_message(model))
     except HTTPException:
         raise
     except ValueError as exc:

@@ -1,5 +1,5 @@
 import { AlertCircle, CheckCircle2, Eye, Sparkles, Table2, X } from 'lucide-react'
-import { interpretClass, interpretPrediction, summarizeBatch } from '../interpret'
+import { interpretClass, interpretPrediction, orderedProbabilities, summarizeBatch } from '../interpret'
 import ExplanationPanel from './ExplanationPanel'
 import DnaLoader from './ui/DnaLoader'
 
@@ -25,23 +25,22 @@ function ProbabilityBar({ value }) {
 }
 
 function confidenceGuidance(model) {
-  if (model?.predicts === 'relapse') {
-    return 'This percentage indicates how strongly the system favors the predicted relapse result based on this patient\'s gene activity patterns. It does not establish whether the disease will return or when.'
-  }
-  if (model?.predicts === 'estrogen_receptor_status') {
-    return 'This percentage indicates how strongly the system favors the predicted ER category based on this patient\'s gene activity patterns. It is not a guarantee that the result is correct or a measure of a patient\'s clinical risk.'
-  }
+  if (model?.confidence_note) return model.confidence_note
   return 'This percentage indicates how strongly the system favors the predicted result based on this patient\'s gene activity patterns. It is not a guarantee that the result is correct or a measure of a patient\'s clinical risk.'
 }
 
 function JsonResults({ result, model, onExplain, onOpenExplanation, explaining, explanation, explanationError }) {
   const interpretation = interpretPrediction(result.prediction, model)
-  const entries = Object.entries(result.class_probabilities || {})
+  const entries = orderedProbabilities(result.class_probabilities, model)
+  const explainable = model?.explanations_available !== false
   const predictedProbabilityValue = result.class_probabilities?.[result.prediction]
   const predictedProbability = predictedProbabilityValue == null
     ? Number.NaN
     : Number(predictedProbabilityValue)
-  const otherEntry = entries.find(([label]) => String(label) !== String(result.prediction))
+  // With more than two classes the full list beside this text shows every alternative.
+  const otherEntry = entries.length === 2
+    ? entries.find(([label]) => String(label) !== String(result.prediction))
+    : undefined
   const predictedProbabilityText = Number.isFinite(predictedProbability)
     ? formatPercent(predictedProbability)
     : result.probability == null || !Number.isFinite(Number(result.probability))
@@ -115,7 +114,8 @@ function JsonResults({ result, model, onExplain, onOpenExplanation, explaining, 
       </p>
 
       <div className="border-t border-slate-200 pt-4">
-        {!explanation && !explanationError && (
+        {!explainable && <p className="text-sm text-slate-600">Explanation not available for this model</p>}
+        {explainable && !explanation && !explanationError && (
           <button
             type="button"
             onClick={onOpenExplanation || onExplain}
@@ -168,7 +168,7 @@ function BatchPredictionDetails({
   explanationError,
 }) {
   const sampleLabel = row.sample_id || `Patient ${row.sample_index}`
-  const probabilities = Object.entries(row.class_probabilities || {})
+  const probabilities = orderedProbabilities(row.class_probabilities, model)
 
   return (
     <section
@@ -280,6 +280,7 @@ function CsvResults({
   explanationError,
 }) {
   const rows = result.results || []
+  const explainable = model?.explanations_available !== false
   const hasIds = (result.results || []).some((row) => row.sample_id)
   const counts = summarizeBatch(result.results, model)
   if (!rows.length) {
@@ -312,7 +313,7 @@ function CsvResults({
           </div>
         </div>
         {summaryItems.length > 0 && (
-          <div className="mt-5 grid gap-3 sm:grid-cols-2">
+          <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {summaryItems.map(([label, count]) => (
               <div key={label} className="border-l-2 border-[#2f7b78] bg-slate-50 px-4 py-3">
                 <p className="text-2xl font-semibold tabular-nums text-slate-950">{count}</p>
@@ -366,7 +367,7 @@ function CsvResults({
                     {formatPercent(row.probability)}
                   </td>
                   <td className="px-4 py-2.5">
-                    <button
+                    {!explainable ? <span className="text-xs text-slate-600">Explanation not available for this model</span> : <button
                       type="button"
                       onClick={() => (onOpenExplanation || onExplain)(row)}
                       aria-label={`Understand result for ${row.sample_id || `Patient ${row.sample_index}`}`}
@@ -374,7 +375,7 @@ function CsvResults({
                     >
                       <Eye className="h-3.5 w-3.5" />
                       Understand result
-                    </button>
+                    </button>}
                   </td>
                 </tr>
               ))}

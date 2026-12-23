@@ -40,7 +40,7 @@ from r_runtime import (
 )
 
 logger = logging.getLogger(__name__)
-app = FastAPI(title="MICRO-AI CEL Preprocessor")
+app = FastAPI(title="MicroAI CEL Preprocessor")
 
 MAX_UPLOAD_BYTES = positive_limit("MICROAI_MAX_UPLOAD_BYTES", 50 * 1024 * 1024)
 # One R/MAS5 job at a time: two concurrent jobs would blow the 512 MB budget.

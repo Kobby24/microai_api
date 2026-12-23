@@ -50,6 +50,12 @@ export async function fetchModels() {
   return Array.isArray(data?.models) ? data.models : []
 }
 
+// The full probe list is only returned for one model at a time.
+export async function fetchModel(modelName) {
+  const { data } = await client.get(`/models/${encodeURIComponent(modelName)}`)
+  return data
+}
+
 export async function predictJson(modelName, expression, featureIds, sampleId, onUploadProgress) {
   const { data } = await client.post(`/predict/${encodeURIComponent(modelName)}`, {
     expression,

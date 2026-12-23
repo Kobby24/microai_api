@@ -49,7 +49,7 @@ def _fake_preprocessing(stages=R_STAGES, feature_map=FEATURE_MAP, gate=None, err
 
 
 def _start(client, filename="sample.CEL.gz", body=None, model_name="gse7390"):
-    body = gzip.compress(b"fake cel") if body is None else body
+    body = gzip.compress(b"HG-U133A.1sq fake cel") if body is None else body
     response = client.post(
         f"/predict_cel_jobs/{model_name}",
         files={"file": (filename, body, "application/octet-stream")},
@@ -98,7 +98,7 @@ def test_job_reports_every_real_stage_in_order_and_result_matches_predict_cel(cl
     monkeypatch.setattr(main, "run_affy_preprocessing", lambda _path: (dict(FEATURE_MAP), list(FEATURE_MAP.values())))
     direct = client.post(
         "/predict_cel/gse7390",
-        files={"file": ("sample.CEL.gz", gzip.compress(b"fake cel"), "application/octet-stream")},
+        files={"file": ("sample.CEL.gz", gzip.compress(b"HG-U133A.1sq fake cel"), "application/octet-stream")},
     )
     assert result.status_code == 200 and direct.status_code == 200
     assert result.json() == direct.json()
@@ -177,8 +177,8 @@ def test_busy_preprocessor_is_reported_as_retryable(client, fake_model, monkeypa
 
 
 def test_concurrent_jobs_never_mix_events_or_results(client, fake_model, monkeypatch):
-    gates = {b"patient-A": threading.Event(), b"patient-B": threading.Event()}
-    maps = {b"patient-A": {"g1": 1.0, "g2": 2.0, "g3": 3.0}, b"patient-B": {"g1": -1.0, "g2": -2.0, "g3": -3.0}}
+    gates = {b"HG-U133A.1sq patient-A": threading.Event(), b"HG-U133A.1sq patient-B": threading.Event()}
+    maps = {b"HG-U133A.1sq patient-A": {"g1": 1.0, "g2": 2.0, "g3": 3.0}, b"HG-U133A.1sq patient-B": {"g1": -1.0, "g2": -2.0, "g3": -3.0}}
 
     def run(path, on_stage=None, cancel=None):
         content = gzip.decompress(open(path, "rb").read())
@@ -188,17 +188,17 @@ def test_concurrent_jobs_never_mix_events_or_results(client, fake_model, monkeyp
         return dict(maps[content]), list(maps[content].values())
 
     monkeypatch.setattr(main, "run_affy_preprocessing", run)
-    job_a = _start(client, body=gzip.compress(b"patient-A")).json()["job_id"]
-    job_b = _start(client, body=gzip.compress(b"patient-B")).json()["job_id"]
+    job_a = _start(client, body=gzip.compress(b"HG-U133A.1sq patient-A")).json()["job_id"]
+    job_b = _start(client, body=gzip.compress(b"HG-U133A.1sq patient-B")).json()["job_id"]
     assert job_a != job_b
-    gates[b"patient-B"].set()
+    gates[b"HG-U133A.1sq patient-B"].set()
     assert _wait(lambda: _job(job_b).finished)
     assert not _job(job_a).finished
     assert _job(job_a).events_after(0)[-1]["stage"] == "reading_cel"
-    gates[b"patient-A"].set()
+    gates[b"HG-U133A.1sq patient-A"].set()
     assert _wait(lambda: _job(job_a).finished)
 
-    for job_id, content in ((job_a, b"patient-A"), (job_b, b"patient-B")):
+    for job_id, content in ((job_a, b"HG-U133A.1sq patient-A"), (job_b, b"HG-U133A.1sq patient-B")):
         _, events = _events(client, job_id)
         assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
         assert events.count({"seq": events[-1]["seq"], "type": "result_ready"}) == 1

@@ -64,7 +64,8 @@ def test_model_metadata_reports_only_verified_schema_and_readiness(client):
 
     assert response.status_code == 200
     model = next(item for item in response.json()["models"] if item["name"] == "gse7390")
-    assert model["feature_ids"] == FEATURE_IDS
+    assert "feature_ids" not in model
+    assert client.get("/models/gse7390").json()["feature_ids"] == FEATURE_IDS
     assert model["ready"] is True
     assert model["readiness_reason"] is None
 
@@ -364,7 +365,7 @@ def test_predict_cel_processes_supported_filename_variations(client, fake_model,
     import gzip
     from pathlib import Path
 
-    cel_contents = b"fake cel contents"
+    cel_contents = b"HG-U133A.1sq fake cel contents"
     seen_inputs = []
 
     def preprocess(path):
@@ -418,7 +419,7 @@ def test_predict_cel_rejects_truncated_gzip(client, fake_model, monkeypatch):
     import gzip
 
     monkeypatch.setattr(main, "run_affy_preprocessing", lambda _path: pytest.fail("R must not run"))
-    truncated = gzip.compress(b"fake cel contents" * 100)[:-6]
+    truncated = gzip.compress(b"HG-U133A.1sq fake cel contents" * 100)[:-6]
     response = client.post(
         "/predict_cel/gse7390",
         files={"file": ("sample.CEL.gz", truncated, "application/gzip")},
@@ -431,7 +432,7 @@ def test_predict_cel_rejects_truncated_gzip(client, fake_model, monkeypatch):
 def test_predict_cel_rejects_unsupported_extension(client):
     response = client.post(
         "/predict_cel/gse7390",
-        files={"file": ("sample.cel.txt", b"fake cel contents", "application/octet-stream")},
+        files={"file": ("sample.cel.txt", b"HG-U133A.1sq fake cel contents", "application/octet-stream")},
     )
 
     assert response.status_code == 400
@@ -455,7 +456,7 @@ def test_predict_cel_rejects_invalid_gzip_and_missing_feature_ids(client, fake_m
     )
     invalid_ids = client.post(
         "/predict_cel/gse7390",
-        files={"file": ("sample.CEL.gz", gzip.compress(b"still fake"), "application/gzip")},
+        files={"file": ("sample.CEL.gz", gzip.compress(b"HG-U133A.1sq still fake"), "application/gzip")},
     )
     assert invalid_ids.status_code == 400
     assert "match this model's required gene/probe set" in invalid_ids.json()["detail"]
@@ -491,7 +492,7 @@ def _use_remote_cel_service(monkeypatch, handler):
 def _post_cel(client):
     return client.post(
         "/predict_cel/gse7390",
-        files={"file": ("sample.CEL", b"fake cel contents", "application/octet-stream")},
+        files={"file": ("sample.CEL", b"HG-U133A.1sq fake cel contents", "application/octet-stream")},
     )
 
 
@@ -512,7 +513,7 @@ def test_predict_cel_uses_remote_service(client, fake_model, monkeypatch):
     assert response.status_code == 200
     assert response.json()["prediction"] == "1"
     assert response.json()["expression"] == [1.0, 2.0, 3.0]
-    assert seen == {"url": "https://cel.example/preprocess", "token": "secret", "body": b"fake cel contents"}
+    assert seen == {"url": "https://cel.example/preprocess", "token": "secret", "body": b"HG-U133A.1sq fake cel contents"}
 
 
 @pytest.mark.parametrize("upstream_status", [502, 503, 504])

@@ -1,5 +1,5 @@
 import { ArrowLeft, AlertCircle } from 'lucide-react'
-import { interpretClass } from '../interpret'
+import { interpretClass, orderedProbabilities, predictedLabel, UNRECOGNISED } from '../interpret'
 import ExplanationPanel from './ExplanationPanel'
 import DnaLoader from './ui/DnaLoader'
 
@@ -9,7 +9,7 @@ function formatPercent(value) {
 }
 
 function ProbabilityList({ prediction, model }) {
-  const entries = Object.entries(prediction?.class_probabilities || {})
+  const entries = orderedProbabilities(prediction?.class_probabilities, model)
   if (!entries.length) return <p className="text-sm text-slate-500">Class probabilities unavailable.</p>
 
   return (
@@ -45,27 +45,13 @@ export default function PredictionExplanationPage({ prediction, model, explanati
 
   const sampleLabel = prediction.sample_id || `Patient ${prediction.sample_index ?? ''}`.trim()
   const predictionLabel = interpretClass(prediction.prediction, model)
-  const questionText = model?.predicts === 'relapse'
-    ? 'Is this patient’s breast cancer associated with relapse?'
-    : model?.predicts === 'estrogen_receptor_status'
-      ? 'Is this patient’s breast cancer ER positive or ER negative?'
-      : 'What question is this result answering?'
-  const resultHeading = predictionLabel.includes('ER')
-    ? `${predictionLabel} predicted`
-    : predictionLabel.includes('No relapse')
-      ? 'No relapse predicted'
-      : 'Relapse predicted'
-  const confidenceValue = Number.isFinite(Number(prediction.probability)) ? Number(prediction.probability) : null
-  const summaryText = predictionLabel.includes('ER')
-    ? (predictionLabel.toLowerCase().includes('positive')
-      ? 'The results suggest that this patient’s breast cancer may be estrogen receptor-positive (ER-positive). This means the cancer cells may have estrogen receptors. This is a model-generated estimate based on gene expression data and must be confirmed through appropriate clinical testing.'
-      : 'The results suggest that this patient’s breast cancer may be estrogen receptor-negative (ER-negative). This means the cancer cells may have few or no estrogen receptors. This is a model-generated estimate based on gene expression data and must be confirmed through appropriate clinical testing.')
-    : predictionLabel.includes('No relapse')
-      ? 'The results suggest that this patient’s gene expression patterns are associated with no predicted relapse. This estimate is based on model analysis and does not confirm a future clinical outcome.'
-      : 'The results suggest that this patient’s gene expression patterns are associated with a higher likelihood of disease relapse. This estimate is based on model analysis and does not confirm a future clinical outcome.'
-  const confidenceSummary = confidenceValue != null
-    ? `The system predicted ${predictionLabel} for this patient, with ${formatPercent(prediction.probability)} model confidence.`
-    : `The system predicted ${predictionLabel} for this patient.`
+  const questionText = model?.question || model?.predicts_label || ''
+  const resultHeading = predictedLabel(prediction.prediction, model)
+  const unavailable = model?.explanations_available === false
+  const summaryText = predictionLabel === UNRECOGNISED
+    ? 'The model returned a class this app does not recognise. Do not use this result.'
+    : model?.class_summaries?.[prediction.prediction]
+      || `The model matched this patient’s gene expression pattern most closely with ${predictionLabel}. This is a model-generated estimate and must be confirmed through appropriate clinical testing.`
 
   return (
     <div className="space-y-7">
@@ -102,6 +88,7 @@ export default function PredictionExplanationPage({ prediction, model, explanati
 
       {loading && <section className="surface-panel p-6" aria-live="polite"><div className="flex items-center gap-3"><DnaLoader size="small" label="Loading explanation" /><div><h3 className="font-semibold text-slate-950">Loading explanation</h3><p className="mt-1 text-sm text-slate-600">Reviewing the gene activity patterns that influenced this result.</p></div></div></section>}
       {error && <section className="rounded-md border border-red-200 bg-red-50 p-5 text-sm text-red-800" role="alert"><div className="flex items-start gap-3"><AlertCircle className="mt-0.5 h-5 w-5 shrink-0" /><div><p className="font-semibold">We couldn&apos;t load this explanation.</p><p className="mt-1">{error}</p><button type="button" onClick={onRetry} className="mt-3 font-semibold underline">Try again</button></div></div></section>}
+      {unavailable && <section className="surface-panel p-6"><p className="text-sm text-slate-700">Explanation not available for this model</p></section>}
       {explanation && <ExplanationPanel explanation={explanation} model={model} />}
     </div>
   )

@@ -24,19 +24,27 @@ stage <- function(name) message("MICROAI_STAGE ", name)
 stage("loading_affy")
 library(affy)
 
-# Memory: register the pre-exported HG-U133A probe map (see install_r_packages.R)
-# in .GlobalEnv under the array's CDF name. affy's default lookup checks the global
-# environment before attaching the hgu133acdf package, so AnnotationDbi never loads
-# (~310 MB peak instead of ~600 MB). Other array types fall back to package lookup.
-cdf_rds <- Sys.getenv("MICROAI_CDF_RDS", "/usr/local/share/microai/hgu133acdf.rds")
+# Memory: register the pre-exported probe map of this file's array (see
+# install_r_packages.R) in .GlobalEnv under the array's CDF name. affy's default lookup
+# checks the global environment before attaching the CDF package, so AnnotationDbi never
+# loads (for HG-U133A: ~310 MB peak instead of ~600 MB). Only the matching map is read.
+cdf_files <- c(
+  "HG-U133A" = Sys.getenv("MICROAI_CDF_RDS", "/usr/local/share/microai/hgu133acdf.rds"),
+  "HG-U133_Plus_2" = Sys.getenv("MICROAI_CDF_RDS_GPL570", "/usr/local/share/microai/hgu133plus2cdf.rds")
+)
+array_type <- affyio::read.celfile.header(cel_path)$cdfName
+if (!(array_type %in% names(cdf_files))) {
+  stop(sprintf("Unsupported array type: %s", array_type))
+}
+cdf_rds <- cdf_files[[array_type]]
 if (file.exists(cdf_rds)) {
   assign(
-    "HG-U133A",
+    array_type,
     list2env(readRDS(cdf_rds), envir = new.env(hash = TRUE, size = 30000L)),
     envir = .GlobalEnv
   )
 } else {
-  message("MAS5: ", cdf_rds, " not found; falling back to the hgu133acdf package (higher memory).")
+  message("MAS5: ", cdf_rds, " not found; falling back to the CDF package (higher memory).")
 }
 
 stage("reading_cel")

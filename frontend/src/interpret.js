@@ -1,46 +1,49 @@
+export const UNRECOGNISED = 'Unrecognised result'
+
 function humanize(value) {
   return String(value ?? '').replaceAll('_', ' ')
 }
 
-function lookupMeaning(prediction, model) {
-  const raw = String(prediction ?? '')
-  const meanings = model?.label_meanings || {}
-  return meanings[raw] || meanings[raw.toLowerCase()] || meanings[raw.toUpperCase()] || null
+// Class labels come only from the API. A class the API does not name is reported as
+// unrecognised, never mapped to a default class.
+export function interpretClass(prediction, model) {
+  const labels = model?.label_meanings || {}
+  const key = String(prediction ?? '')
+  const label = Object.hasOwn(labels, key) ? String(labels[key] ?? '') : ''
+  return label.replace(/\s*\((True|False)\)/gi, '').trim() || UNRECOGNISED
 }
 
-function normalizeOutcomeLabel(label) {
-  return String(label ?? '').replace(/\s*\((True|False)\)/gi, '').trim()
+export function predictedLabel(prediction, model) {
+  const label = interpretClass(prediction, model)
+  return label === UNRECOGNISED ? label : `${label} predicted`
 }
 
-export function formatOutcomeLabel(prediction, model, options = {}) {
-  const raw = String(prediction ?? '')
-  const includePredicted = Boolean(options.includePredicted)
-  const lower = raw.toLowerCase()
+// Class probabilities in the model's own class order.
+export function orderedProbabilities(classProbabilities, model) {
+  const probabilities = classProbabilities || {}
+  const known = (model?.classes || []).filter((key) => Object.hasOwn(probabilities, key))
+  const others = Object.keys(probabilities).filter((key) => !known.includes(key))
+  return [...known, ...others].map((key) => [key, probabilities[key]])
+}
 
-  if (model?.predicts === 'relapse') {
-    const isPositive = lower === '1' || lower === 'true' || lower === 'relapse' || lower === 'relapse (true)' || lower === 'positive'
-    const label = isPositive ? 'Relapse' : 'No relapse'
-    return includePredicted ? `${label} predicted` : label
+export function groupByCancer(models) {
+  const groups = new Map()
+  for (const model of models || []) {
+    const id = model.cancer_type || 'other'
+    if (!groups.has(id)) groups.set(id, { id, label: model.cancer_label || 'Other', models: [] })
+    groups.get(id).models.push(model)
   }
+  return [...groups.values()]
+}
 
-  if (model?.predicts === 'estrogen_receptor_status') {
-    const isPositive = lower === '1' || lower === 'true' || lower === 'er+' || lower === 'positive' || lower === 'er-positive'
-    const label = isPositive ? 'ER-positive' : 'ER-negative'
-    return includePredicted ? `${label} predicted` : label
-  }
-
-  const meaning = lookupMeaning(raw, model)
-  const label = normalizeOutcomeLabel(meaning || humanize(raw) || 'Unknown')
-  return includePredicted ? `${label} predicted` : label
+export function acceptsCel(model) {
+  // An API from before accepted_inputs existed only served models that take CEL files.
+  return !model?.accepted_inputs || model.accepted_inputs.includes('cel')
 }
 
 export function formatGeneCount(count) {
   if (!Number.isFinite(Number(count))) return null
   return Number(count).toLocaleString()
-}
-
-export function interpretClass(prediction, model) {
-  return formatOutcomeLabel(prediction, model)
 }
 
 export function interpretPrediction(prediction, model) {
@@ -55,27 +58,14 @@ export function interpretPrediction(prediction, model) {
   }
 }
 
+// One count per class, in model order, including classes nobody was assigned to.
 export function summarizeBatch(results, model) {
+  const classes = model?.classes || Object.keys(model?.label_meanings || {})
   const counts = {}
-  const outcomeOrder = []
-
-  if (model?.predicts === 'relapse') {
-    outcomeOrder.push('No relapse predicted', 'Relapse predicted')
-  } else if (model?.predicts === 'estrogen_receptor_status') {
-    outcomeOrder.push('ER-negative predicted', 'ER-positive predicted')
-  } else {
-    for (const row of results || []) {
-      const label = interpretClass(row.prediction, model)
-      if (!outcomeOrder.includes(label)) outcomeOrder.push(label)
-    }
-  }
-
-  for (const label of outcomeOrder) counts[label] = 0
-
+  for (const key of classes) counts[predictedLabel(key, model)] = 0
   for (const row of results || []) {
-    const label = formatOutcomeLabel(row.prediction, model, { includePredicted: true })
+    const label = predictedLabel(row.prediction, model)
     counts[label] = (counts[label] || 0) + 1
   }
-
   return counts
 }

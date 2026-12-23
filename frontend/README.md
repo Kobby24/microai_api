@@ -1,6 +1,6 @@
-# MICRO-AI Predictor (frontend)
+# MicroAI (frontend)
 
-Single-page React client for the MICRO-AI FastAPI prediction service.
+Single-page React client for the MicroAI FastAPI prediction service.
 
 ## Run
 

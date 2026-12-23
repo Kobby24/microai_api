@@ -21,7 +21,7 @@ export default function Header({ apiStatus, model, workflowStep }) {
           </div>
           <div>
             <h1 className="text-lg font-semibold tracking-tight text-slate-900">
-              Breast Cancer Insights
+              MicroAI
             </h1>
             <p className="text-xs text-slate-500">
               {selectedQuestion || 'Patient analysis'}
